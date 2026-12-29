@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Variant B Sculpted Calligraphic Pi.
+  Locked 64x64 vector geometry scaled by 0.875 and centered with a +26 offset
+  inside the 108dp adaptive icon viewport. Rendered ink spans 56dp centered at
+  (54, 54), inside the 66dp launcher safe zone on circle, squircle and
+  rounded-square masks.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="@color/ink_white"
+        android:pathData="M 34.312 46.825 C 36.5 40.438 42.188 38.25 49.625 38.95 c 7.7 0.7 15.312 1.225 22.312 -2.45 1.225 -0.612 2.45 0.7 1.662 1.838 -2.45 3.675 -7.175 5.6 -13.65 5.6 -6.65 0 -13.825 -0.875 -19.425 0.175 -2.8 0.525 -4.55 1.925 -5.425 3.675 -0.438 0.875 -1.137 0.088 -0.787 -0.963 Z" />
+    <path
+        android:fillColor="@color/ink_white"
+        android:pathData="M 48.575 43.062 c -1.4 9.975 -3.5 19.95 -8.05 28.438 -0.7 1.312 0.35 2.8 1.838 2.45 2.1 -0.438 3.675 -1.925 4.725 -4.2 2.8 -6.3 4.375 -15.75 5.337 -26.512 l -3.85 -0.175 Z" />
+    <path
+        android:fillColor="@color/amber_accent"
+        android:pathData="M 62.05 42.8 c -1.137 10.15 -2.1 19.425 -0.7 25.725 1.05 4.55 4.9 6.3 9.1 4.2 2.1 -1.05 3.675 -2.975 4.288 -4.9 0.35 -1.05 -0.787 -1.75 -1.575 -0.963 -1.488 1.488 -3.325 2.363 -4.987 1.838 -2.012 -0.612 -2.712 -2.712 -2.8 -5.775 -0.175 -5.6 0.525 -12.775 1.312 -20.125 l -4.638 0 Z" />
+</vector>

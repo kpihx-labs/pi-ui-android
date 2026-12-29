@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">π-ui</string>
+    <string name="wallpaper_description">Looping π-ui themed live wallpaper with automatic dark and light switching</string>
+    <string name="action_wallpaper">Wallpaper</string>
+    <string name="action_settings">URL</string>
+    <string name="wallpaper_title">Live Wallpaper</string>
+    <string name="apply_live_wallpaper">Apply Live Wallpaper</string>
+    <string name="settings_title">Studio Configuration</string>
+    <string name="studio_url_hint">https://ui.kpihx-labs.com</string>
+    <string name="save_and_reload">Save and Reload</string>
+    <string name="reset_default">Reset Default</string>
+    <string name="import_dark_mp4">Import Dark MP4</string>
+    <string name="import_light_mp4">Import Light MP4</string>
+    <string name="close">Close</string>
+    <string name="status_dark">Dark MP4: %1$s</string>
+    <string name="status_light">Light MP4: %1$s</string>
+    <string name="video_ready">ready (%1$s)</string>
+    <string name="video_missing">missing</string>
+    <string name="no_wallpaper_picker">No live wallpaper picker available</string>
+    <string name="wallpaper_applied">Live wallpaper picker opened</string>
+    <string name="import_done">%1$s imported</string>
+    <string name="import_failed">Could not import selected video</string>
+    <string name="download_started">Downloading %1$s wallpaper</string>
+    <string name="download_done">%1$s wallpaper updated</string>
+    <string name="download_failed">Wallpaper download failed</string>
+    <string name="invalid_url">Enter a valid http or https URL</string>
+</resources>

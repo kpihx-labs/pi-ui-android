@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="obsidian_deep">#050507</color>
+    <color name="obsidian_surface">#121218</color>
+    <color name="obsidian_shell">#0A0A0E</color>
+    <color name="amber_accent">#D4A15E</color>
+    <color name="ink_white">#FFFFFF</color>
+    <color name="ink_muted">#A3A0A8</color>
+</resources>
