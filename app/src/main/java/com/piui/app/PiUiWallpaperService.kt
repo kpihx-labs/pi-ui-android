@@ -2,6 +2,7 @@ package com.piui.app
 
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.os.Build
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
@@ -30,7 +31,12 @@ class PiUiWallpaperService : WallpaperService() {
 
     override fun onCreate() {
         super.onCreate()
-        registerReceiver(updateReceiver, IntentFilter(ACTION_WALLPAPER_UPDATED))
+        val receiverFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Context.RECEIVER_NOT_EXPORTED
+        } else {
+            0
+        }
+        registerReceiver(updateReceiver, IntentFilter(ACTION_WALLPAPER_UPDATED), receiverFlags)
     }
 
     override fun onCreateEngine(): Engine = PiEngine().also { activeEngine = it }
