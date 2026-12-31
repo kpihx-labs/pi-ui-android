@@ -78,29 +78,35 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         studioUrl = prefs.getString(KEY_STUDIO_URL, DEFAULT_URL) ?: DEFAULT_URL
 
-        configureEdgeToEdge()
         buildUi()
+        configureEdgeToEdge()
         loadStudio(studioUrl)
     }
 
     private fun configureEdgeToEdge() {
-        window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = Color.TRANSPARENT
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
-            window.insetsController?.let { controller ->
-                controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                controller.systemBarsBehavior =
-                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        runCatching {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false)
+                root.post {
+                    runCatching {
+                        window.insetsController?.let { controller ->
+                            controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                            controller.systemBarsBehavior =
+                                WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        }
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    )
             }
-        } else {
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                )
         }
     }
 
@@ -524,7 +530,11 @@ class MainActivity : Activity() {
     }
 
     private fun handleDownload(url: String, contentDisposition: String, mimeType: String) {
-        if (url.startsWith("data:") || url.startsWith("blob:")) {
+        if (url.startsWith("data:")) {
+            saveDataUrlToDownloads(url, URLUtil.guessFileName(url, contentDisposition, mimeType))
+            return
+        }
+        if (url.startsWith("blob:")) {
             toast(getString(R.string.download_started, "file"))
             return
         }
@@ -538,28 +548,55 @@ class MainActivity : Activity() {
                 setAllowedNetworkTypes(
                     DownloadManager.Request.NETWORK_WIFI or DownloadManager.Request.NETWORK_MOBILE
                 )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, name)
-                        put(
-                            MediaStore.Downloads.MIME_TYPE,
-                            mimeType.ifBlank { "application/octet-stream" }
-                        )
-                    }
-                    val uri = contentResolver.insert(
-                        MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                        values
-                    )
-                    if (uri != null) setDestinationUri(uri)
-                } else {
-                    @Suppress("DEPRECATION")
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-                }
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
             }
             getSystemService(DownloadManager::class.java).enqueue(request)
             toast(getString(R.string.download_started, name))
         } catch (_: Exception) {
             toast(getString(R.string.download_failed))
+        }
+    }
+
+    private fun saveDataUrlToDownloads(dataUrl: String, fallbackName: String) {
+        executor.execute {
+            try {
+                val comma = dataUrl.indexOf(',')
+                require(comma > 0) { "Malformed data URL" }
+                val header = dataUrl.substring(5, comma)
+                val mime = header.substringBefore(';').ifBlank { "application/octet-stream" }
+                val isBase64 = header.contains(";base64", ignoreCase = true)
+                val payload = dataUrl.substring(comma + 1)
+                val bytes = if (isBase64) {
+                    android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+                } else {
+                    Uri.decode(payload).toByteArray(Charsets.UTF_8)
+                }
+                val fileName = fallbackName.ifBlank { "pi-ui-export.png" }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                        put(MediaStore.Downloads.MIME_TYPE, mime)
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = contentResolver.insert(
+                        MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                        values
+                    ) ?: error("MediaStore insert failed")
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: error("OutputStream null")
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    contentResolver.update(uri, values, null, null)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    if (!dir.exists()) dir.mkdirs()
+                    File(dir, fileName).writeBytes(bytes)
+                }
+                toast(getString(R.string.download_done, fileName))
+            } catch (_: Exception) {
+                toast(getString(R.string.download_failed))
+            }
         }
     }
 
@@ -666,6 +703,11 @@ class MainActivity : Activity() {
                     runOnUiThread { toast(getString(R.string.download_failed)) }
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun saveBase64File(dataUrl: String, filename: String) {
+            saveDataUrlToDownloads(dataUrl, filename)
         }
 
         @JavascriptInterface

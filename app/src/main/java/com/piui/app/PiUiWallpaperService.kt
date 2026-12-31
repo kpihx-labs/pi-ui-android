@@ -145,13 +145,18 @@ class PiUiWallpaperService : WallpaperService() {
                 Log.w(TAG, "No wallpaper video found for dark=$dark")
                 return
             }
+            val surface = holder.surface
+            if (surface == null || !surface.isValid) {
+                Log.w(TAG, "Surface invalid, skipping playback start")
+                return
+            }
             activePath = video.path
             Log.i(TAG, "Loading ${video.path} (dark=$dark, ${video.length()} bytes)")
             val mp = MediaPlayer()
             player = mp
             try {
                 mp.setDataSource(video.path)
-                mp.setSurface(holder.surface)
+                mp.setSurface(surface)
                 mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
                 mp.isLooping = true
                 mp.setVolume(0f, 0f)
