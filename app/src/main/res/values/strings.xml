@@ -3,7 +3,7 @@
     <string name="app_name">π-ui</string>
     <string name="wallpaper_description">Looping π-ui themed live wallpaper with automatic dark and light switching</string>
     <string name="action_apply">Apply</string>
-    <string name="action_settings">URL</string>
+    <string name="action_open_site">Open Site</string>
     <string name="wallpaper_title">Live Wallpaper</string>
     <string name="apply_live_wallpaper">Apply Live Wallpaper</string>
     <string name="sync_wallpapers">Download Dark &amp; Light MP4</string>
@@ -19,10 +19,10 @@
     <string name="video_missing">not downloaded</string>
     <string name="no_wallpaper_picker">No live wallpaper picker available</string>
     <string name="wallpaper_applied">Live wallpaper picker opened</string>
-    <string name="sync_started">Downloading Obsidienne &amp; Brume wallpapers…</string>
-    <string name="sync_done">Wallpapers synced (Obsidienne &amp; Brume)</string>
+    <string name="sync_started">Downloading Obsidienne &amp; Brume MP4…</string>
+    <string name="sync_done">Saved Obsidienne &amp; Brume (%1$s + %2$s) to Downloads</string>
     <string name="download_started">Downloading %1$s…</string>
     <string name="download_done">%1$s saved</string>
-    <string name="download_failed">Download failed</string>
+    <string name="download_failed">Download failed: %1$s</string>
     <string name="invalid_url">Enter a valid http or https URL</string>
 </resources>

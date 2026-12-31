@@ -20,6 +20,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Base64
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -39,21 +40,22 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
-import javax.net.ssl.HttpsURLConnection
 
 /**
- * Sovereign π-ui Studio Android shell:
- * - Full unobstructed Studio WebView (header, theme toggle & navigation drawer always accessible)
- * - Clean 4dp-radius bottom action bar (Amber "Apply" + bordered "URL") matching kpihx-labs.com
- * - 1-tap automatic download & live wallpaper activation for Obsidienne / Brume
+ * Sovereign π-ui Studio Android shell (v1.3.0):
+ * - Unobstructed Studio WebView with automatic cache bust on app upgrade
+ * - Exact 4dp bottom button pair matching kpihx-labs.com: Amber "Apply" + bordered "Open Site"
+ * - Verified HTTP download (with real-time progress dialog, public Downloads copy + Live Wallpaper cache)
  */
 class MainActivity : Activity() {
 
@@ -69,10 +71,13 @@ class MainActivity : Activity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     companion object {
+        private const val TAG = "PiUiApp"
         private const val PREFS_NAME = "piui_settings"
         private const val KEY_STUDIO_URL = "studio_url"
+        private const val KEY_CACHE_VERSION = "cache_version"
         private const val REQ_FILE_CHOOSER = 4102
         private const val DEFAULT_URL = BuildConfig.STUDIO_URL
+        const val EXTRA_SYNC_TEST = "sync_test"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,7 +87,18 @@ class MainActivity : Activity() {
 
         buildUi()
         configureSystemBars()
+
+        // Clear stale WebView cache automatically whenever the app upgrades
+        if (prefs.getInt(KEY_CACHE_VERSION, 0) < BuildConfig.VERSION_CODE) {
+            webView.clearCache(true)
+            prefs.edit().putInt(KEY_CACHE_VERSION, BuildConfig.VERSION_CODE).apply()
+        }
+
         loadStudio(studioUrl)
+
+        if (intent?.getBooleanExtra(EXTRA_SYNC_TEST, false) == true) {
+            syncBothWallpapers(openPickerAfter = false)
+        }
     }
 
     private fun configureSystemBars() {
@@ -197,7 +213,6 @@ class MainActivity : Activity() {
 
         root.addView(webContainer)
 
-        // Subtle 1px hairline divider above the native action bar
         val divider = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -264,7 +279,7 @@ class MainActivity : Activity() {
     /**
      * Exact π-ui 4dp button pair matching Open /kpihx + Ecosystem on kpihx-labs.com:
      * - Primary "Apply" in Obsidienne amber (#d4a15e) with dark ink (#040405)
-     * - Secondary "URL" in surface obsidian (#0e0e10) with 1dp border
+     * - Secondary "Open Site" in surface obsidian (#0e0e10) with 1dp border (opens in external browser)
      */
     private fun buildActionBar(): LinearLayout {
         val bar = LinearLayout(this).apply {
@@ -289,22 +304,31 @@ class MainActivity : Activity() {
             }
         }
 
-        val urlBtn = piButton(
-            label = getString(R.string.action_settings),
+        val openSiteBtn = piButton(
+            label = getString(R.string.action_open_site),
             primaryAmber = false
         ) {
-            showSettingsDialog()
+            openExternalBrowser()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 dp(40)
             )
-            minimumWidth = dp(88)
+            minimumWidth = dp(112)
         }
 
         bar.addView(applyBtn)
-        bar.addView(urlBtn)
+        bar.addView(openSiteBtn)
         return bar
+    }
+
+    private fun openExternalBrowser() {
+        runCatching {
+            val target = webView.url?.takeIf { isValidHttpUrl(it) } ?: studioUrl
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+        }.onFailure {
+            toast("Could not open browser")
+        }
     }
 
     private fun piButton(
@@ -352,14 +376,14 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         val detail = TextView(this).apply {
-            text = "Studio is unreachable. Check your connection or update the URL."
+            text = "Studio is unreachable. Check your connection or open in browser."
             setTextColor(getColor(R.color.ink_muted))
             textSize = 14f
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(20))
         }
-        val retryBtn = piButton(getString(R.string.action_settings), primaryAmber = true) {
-            showSettingsDialog()
+        val retryBtn = piButton(getString(R.string.action_open_site), primaryAmber = true) {
+            openExternalBrowser()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -426,6 +450,18 @@ class MainActivity : Activity() {
             }
         )
 
+        container.addView(
+            piButton(getString(R.string.settings_title), primaryAmber = false) {
+                dialog?.dismiss()
+                showSettingsDialog()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(42)
+                ).apply { topMargin = dp(8) }
+            }
+        )
+
         dialog = AlertDialog.Builder(this)
             .setTitle(R.string.wallpaper_title)
             .setView(container)
@@ -435,53 +471,147 @@ class MainActivity : Activity() {
     }
 
     private fun syncBothWallpapers(openPickerAfter: Boolean) {
-        toast(getString(R.string.sync_started))
         val base = studioUrl.trimEnd('/')
         val darkUrl = "$base/exports/wallpapers/pi-ui-mobile-dark.mp4"
         val lightUrl = "$base/exports/wallpapers/pi-ui-mobile-light.mp4"
+
+        val statusText = TextView(this).apply {
+            text = "Downloading Obsidienne (1/2)…"
+            setTextColor(getColor(R.color.ink_white))
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+            addView(ProgressBar(this@MainActivity).apply { isIndeterminate = true })
+            addView(statusText)
+        }
+        val progressDialog = AlertDialog.Builder(this)
+            .setTitle(R.string.wallpaper_title)
+            .setView(box)
+            .setCancelable(false)
+            .create()
+        if (!isFinishing && !isDestroyed) {
+            progressDialog.show()
+        }
+
         executor.execute {
-            val okDark = downloadToFile(darkUrl, videoFile("dark"))
-            val okLight = downloadToFile(lightUrl, videoFile("light"))
-            if (okDark || okLight) {
+            val darkTarget = videoFile("dark")
+            val lightTarget = videoFile("light")
+            val darkErr = downloadToFile(darkUrl, darkTarget)
+            if (darkErr == null) {
+                copyFileToPublicDownloads(darkTarget, "pi-ui-mobile-dark.mp4", "video/mp4")
+            }
+            runOnUiThread { statusText.text = "Downloading Brume (2/2)…" }
+            val lightErr = downloadToFile(lightUrl, lightTarget)
+            if (lightErr == null) {
+                copyFileToPublicDownloads(lightTarget, "pi-ui-mobile-light.mp4", "video/mp4")
+            }
+            if (darkErr == null || lightErr == null) {
                 notifyWallpaperUpdated()
             }
             runOnUiThread {
-                if (okDark && okLight) {
-                    toast(getString(R.string.sync_done))
+                runCatching { if (progressDialog.isShowing) progressDialog.dismiss() }
+                if (darkErr == null && lightErr == null) {
+                    val msg = getString(
+                        R.string.sync_done,
+                        formatBytes(darkTarget.length()),
+                        formatBytes(lightTarget.length())
+                    )
+                    Log.i(TAG, "SYNC_OK: $msg")
+                    toast(msg)
                     if (openPickerAfter) openLiveWallpaperPicker()
                 } else {
-                    toast(getString(R.string.download_failed))
-                    if (openPickerAfter && (okDark || okLight)) openLiveWallpaperPicker()
+                    val err = darkErr ?: lightErr ?: "unknown"
+                    Log.e(TAG, "SYNC_FAIL: $err")
+                    toast(getString(R.string.download_failed, err))
+                    if (openPickerAfter && (darkErr == null || lightErr == null)) {
+                        openLiveWallpaperPicker()
+                    }
                 }
             }
         }
     }
 
-    private fun downloadToFile(url: String, target: File): Boolean = try {
-        require(isValidHttpUrl(url)) { "Invalid URL" }
-        val connection = URL(url).openConnection()
-        if (connection is HttpsURLConnection) {
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 45_000
-        } else if (connection is HttpURLConnection) {
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 45_000
+    /**
+     * Downloads URL to target file cleanly. Returns null on success or a diagnostic error string.
+     */
+    private fun downloadToFile(url: String, target: File): String? {
+        Log.i(TAG, "Downloading $url -> ${target.absolutePath}")
+        return try {
+            require(isValidHttpUrl(url)) { "Invalid URL: $url" }
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 15_000
+                readTimeout = 45_000
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android; pi-ui/${BuildConfig.VERSION_NAME})")
+                setRequestProperty("Accept", "*/*")
+            }
+            try {
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    return "HTTP $code"
+                }
+                val dir = target.parentFile ?: return "No storage dir"
+                if (!dir.exists()) dir.mkdirs()
+                val temp = File(dir, target.name + ".part")
+                connection.inputStream.use { input ->
+                    FileOutputStream(temp).use { output -> input.copyTo(output) }
+                }
+                val len = temp.length()
+                if (len <= 0L) {
+                    temp.delete()
+                    return "Empty file"
+                }
+                if (target.exists() && !target.delete()) {
+                    // Fallback overwrite directly if existing file was owned by shell/adb
+                    FileInputStream(temp).use { inp ->
+                        FileOutputStream(target, false).use { out -> inp.copyTo(out) }
+                    }
+                    temp.delete()
+                } else if (!temp.renameTo(target)) {
+                    FileInputStream(temp).use { inp ->
+                        FileOutputStream(target, false).use { out -> inp.copyTo(out) }
+                    }
+                    temp.delete()
+                }
+                Log.i(TAG, "Downloaded ${target.name} ($len bytes)")
+                null
+            } finally {
+                connection.disconnect()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Download error for $url", e)
+            e.javaClass.simpleName + ": " + (e.message ?: "error")
         }
-        val dir = target.parentFile ?: return false
-        if (!dir.exists()) dir.mkdirs()
-        val temp = File(dir, target.name + ".part")
-        connection.getInputStream().use { input ->
-            FileOutputStream(temp).use { output -> input.copyTo(output) }
+    }
+
+    private fun copyFileToPublicDownloads(source: File, displayName: String, mime: String) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(
+                    MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                    values
+                ) ?: return
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(source).use { inp -> inp.copyTo(out) }
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+                Log.i(TAG, "Copied $displayName to MediaStore.Downloads")
+            }
+        }.onFailure {
+            Log.w(TAG, "Could not copy $displayName to public Downloads", it)
         }
-        if (temp.length() <= 0L) {
-            temp.delete()
-            false
-        } else {
-            if (target.exists()) target.delete()
-            temp.renameTo(target)
-        }
-    } catch (_: Exception) {
-        false
     }
 
     private fun showSettingsDialog() {
@@ -603,8 +733,8 @@ class MainActivity : Activity() {
             }
             getSystemService(DownloadManager::class.java).enqueue(request)
             toast(getString(R.string.download_started, name))
-        } catch (_: Exception) {
-            toast(getString(R.string.download_failed))
+        } catch (e: Exception) {
+            toast(getString(R.string.download_failed, e.message ?: "error"))
         }
     }
 
@@ -645,8 +775,8 @@ class MainActivity : Activity() {
                     File(dir, fileName).writeBytes(bytes)
                 }
                 toast(getString(R.string.download_done, fileName))
-            } catch (_: Exception) {
-                toast(getString(R.string.download_failed))
+            } catch (e: Exception) {
+                toast(getString(R.string.download_failed, e.message ?: "error"))
             }
         }
     }
@@ -705,7 +835,7 @@ class MainActivity : Activity() {
 
     private fun toast(message: String) {
         runOnUiThread {
-            Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -729,10 +859,13 @@ class MainActivity : Activity() {
             val target = videoFile(theme)
             val label = if (theme.equals("light", true)) "Brume" else "Obsidienne"
             executor.execute {
-                val ok = downloadToFile(url, target)
-                if (ok) notifyWallpaperUpdated()
+                val err = downloadToFile(url, target)
+                if (err == null) notifyWallpaperUpdated()
                 runOnUiThread {
-                    toast(getString(if (ok) R.string.download_done else R.string.download_failed, label))
+                    toast(
+                        if (err == null) getString(R.string.download_done, label)
+                        else getString(R.string.download_failed, err)
+                    )
                 }
             }
         }
