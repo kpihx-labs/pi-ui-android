@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Intent
@@ -17,13 +18,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
+import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
-import android.view.WindowInsetsController
-import android.app.WallpaperManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
@@ -43,32 +44,33 @@ import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
-import java.net.HttpURLConnection
 
 /**
- * Edge-to-edge Studio shell with a minimal floating action pill, native bridge
- * and local MP4 management for the π-ui live wallpaper.
+ * Sovereign π-ui Studio Android shell:
+ * - Full unobstructed Studio WebView (header, theme toggle & navigation drawer always accessible)
+ * - Clean 4dp-radius bottom action bar (Amber "Apply" + bordered "URL") matching kpihx-labs.com
+ * - 1-tap automatic download & live wallpaper activation for Obsidienne / Brume
  */
 class MainActivity : Activity() {
 
     private lateinit var prefs: SharedPreferences
-    private lateinit var root: FrameLayout
+    private lateinit var root: LinearLayout
+    private lateinit var webContainer: FrameLayout
     private lateinit var webView: WebView
-    private lateinit var pill: LinearLayout
+    private lateinit var actionBar: LinearLayout
     private lateinit var errorOverlay: LinearLayout
 
     private val executor = Executors.newSingleThreadExecutor()
     private var studioUrl: String = BuildConfig.STUDIO_URL
-    private var pendingImportTheme: String? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     companion object {
         private const val PREFS_NAME = "piui_settings"
         private const val KEY_STUDIO_URL = "studio_url"
-        private const val REQ_IMPORT_VIDEO = 4101
         private const val REQ_FILE_CHOOSER = 4102
         private const val DEFAULT_URL = BuildConfig.STUDIO_URL
     }
@@ -79,39 +81,22 @@ class MainActivity : Activity() {
         studioUrl = prefs.getString(KEY_STUDIO_URL, DEFAULT_URL) ?: DEFAULT_URL
 
         buildUi()
-        configureEdgeToEdge()
+        configureSystemBars()
         loadStudio(studioUrl)
     }
 
-    private fun configureEdgeToEdge() {
+    private fun configureSystemBars() {
         runCatching {
-            window.statusBarColor = Color.TRANSPARENT
-            window.navigationBarColor = Color.TRANSPARENT
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                window.setDecorFitsSystemWindows(false)
-                root.post {
-                    runCatching {
-                        window.insetsController?.let { controller ->
-                            controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                            controller.systemBarsBehavior =
-                                WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                        }
-                    }
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility = (
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    )
-            }
+            @Suppress("DEPRECATION")
+            window.statusBarColor = Color.parseColor("#040405")
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = Color.parseColor("#040405")
         }
     }
 
     private fun buildUi() {
-        root = FrameLayout(this).apply {
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.obsidian_deep))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -119,9 +104,17 @@ class MainActivity : Activity() {
             )
         }
 
+        webContainer = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
         webView = WebView(this).apply {
             configureSettings()
-            setBackgroundColor(Color.TRANSPARENT)
+            setBackgroundColor(Color.parseColor("#040405"))
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView,
@@ -140,7 +133,11 @@ class MainActivity : Activity() {
                     }
                 }
 
-                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                override fun onPageStarted(
+                    view: WebView?,
+                    url: String?,
+                    favicon: android.graphics.Bitmap?
+                ) {
                     errorOverlay.visibility = View.GONE
                 }
 
@@ -181,7 +178,7 @@ class MainActivity : Activity() {
             addJavascriptInterface(PiUiNative(), "PiUiNative")
         }
 
-        root.addView(
+        webContainer.addView(
             webView,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -190,7 +187,7 @@ class MainActivity : Activity() {
         )
 
         errorOverlay = buildErrorOverlay()
-        root.addView(
+        webContainer.addView(
             errorOverlay,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -198,35 +195,42 @@ class MainActivity : Activity() {
             )
         )
 
-        pill = buildPill()
+        root.addView(webContainer)
+
+        // Subtle 1px hairline divider above the native action bar
+        val divider = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(1)
+            )
+            setBackgroundColor(Color.argb(31, 255, 255, 255))
+        }
+        root.addView(divider)
+
+        actionBar = buildActionBar()
         root.addView(
-            pill,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END
-            ).apply {
-                setMargins(dp(12), dp(12), dp(12), dp(12))
-            }
+            actionBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         )
 
         root.setOnApplyWindowInsetsListener { view, insets ->
             val topInset: Int
-            val rightInset: Int
+            val bottomInset: Int
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars())
                 topInset = bars.top
-                rightInset = bars.right
+                bottomInset = bars.bottom
             } else {
                 @Suppress("DEPRECATION")
                 topInset = insets.systemWindowInsetTop
                 @Suppress("DEPRECATION")
-                rightInset = insets.systemWindowInsetRight
+                bottomInset = insets.systemWindowInsetBottom
             }
-            (pill.layoutParams as FrameLayout.LayoutParams).apply {
-                setMargins(rightInset + dp(12), topInset + dp(12), rightInset + dp(12), dp(12))
-            }
-            pill.requestLayout()
+            webContainer.setPadding(0, topInset, 0, 0)
+            actionBar.setPadding(dp(12), dp(10), dp(12), dp(10) + bottomInset)
             view.onApplyWindowInsets(insets)
         }
 
@@ -237,6 +241,7 @@ class MainActivity : Activity() {
         settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            @Suppress("DEPRECATION")
             databaseEnabled = true
             javaScriptCanOpenWindowsAutomatically = true
             allowFileAccess = false
@@ -256,49 +261,80 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildPill(): LinearLayout {
-        val pillBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(24).toFloat()
-            setColor(Color.argb(228, 10, 10, 14))
-            setStroke(dp(1), Color.argb(96, 212, 161, 94))
-        }
-        val container = LinearLayout(this).apply {
+    /**
+     * Exact π-ui 4dp button pair matching Open /kpihx + Ecosystem on kpihx-labs.com:
+     * - Primary "Apply" in Obsidienne amber (#d4a15e) with dark ink (#040405)
+     * - Secondary "URL" in surface obsidian (#0e0e10) with 1dp border
+     */
+    private fun buildActionBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = pillBg
-            elevation = dp(6).toFloat()
-            setPadding(dp(4), dp(2), dp(4), dp(2))
+            setBackgroundColor(Color.parseColor("#040405"))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
         }
 
-        val wallpaperBtn = pillButton(getString(R.string.action_wallpaper)) {
-            showWallpaperDialog()
+        val applyBtn = piButton(
+            label = getString(R.string.action_apply),
+            primaryAmber = true
+        ) {
+            showApplyDialog()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                dp(40),
+                1f
+            ).apply {
+                marginEnd = dp(8)
+            }
         }
-        val divider = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(1), dp(16))
-            setBackgroundColor(Color.argb(110, 212, 161, 94))
-        }
-        val settingsBtn = pillButton(getString(R.string.action_settings)) {
+
+        val urlBtn = piButton(
+            label = getString(R.string.action_settings),
+            primaryAmber = false
+        ) {
             showSettingsDialog()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(40)
+            )
+            minimumWidth = dp(88)
         }
 
-        container.addView(wallpaperBtn)
-        container.addView(divider)
-        container.addView(settingsBtn)
-        return container
+        bar.addView(applyBtn)
+        bar.addView(urlBtn)
+        return bar
     }
 
-    private fun pillButton(label: String, onClick: () -> Unit): Button =
-        Button(this).apply {
-            text = label
-            isAllCaps = false
-            setTextColor(getColor(R.color.ink_white))
-            textSize = 13f
-            typeface = Typeface.DEFAULT
-            background = null
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            setOnClickListener { onClick() }
+    private fun piButton(
+        label: String,
+        primaryAmber: Boolean,
+        onClick: () -> Unit
+    ): Button = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = 13f
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        setTextColor(
+            if (primaryAmber) Color.parseColor("#040405") else getColor(R.color.ink_white)
+        )
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(4).toFloat()
+            if (primaryAmber) {
+                setColor(Color.parseColor("#d4a15e"))
+                setStroke(dp(1), Color.parseColor("#d4a15e"))
+            } else {
+                setColor(Color.parseColor("#0e0e10"))
+                setStroke(dp(1), Color.argb(72, 255, 255, 255))
+            }
         }
+        stateListAnimator = null
+        elevation = 0f
+        setPadding(dp(16), 0, dp(16), 0)
+        setOnClickListener { onClick() }
+    }
 
     private fun buildErrorOverlay(): LinearLayout {
         val panel = LinearLayout(this).apply {
@@ -309,23 +345,30 @@ class MainActivity : Activity() {
             setPadding(dp(28), dp(28), dp(28), dp(28))
         }
         val title = TextView(this).apply {
-            text = "π-ui Studio"
+            text = "Studio"
             setTextColor(getColor(R.color.ink_white))
             textSize = 22f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         }
         val detail = TextView(this).apply {
-            text = "Studio is unreachable. Configure a different URL using the URL action."
+            text = "Studio is unreachable. Check your connection or update the URL."
             setTextColor(getColor(R.color.ink_muted))
             textSize = 14f
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(20))
         }
-        val button = pillButton(getString(R.string.action_settings)) { showSettingsDialog() }
+        val retryBtn = piButton(getString(R.string.action_settings), primaryAmber = true) {
+            showSettingsDialog()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(40)
+            )
+        }
         panel.addView(title)
         panel.addView(detail)
-        panel.addView(button)
+        panel.addView(retryBtn)
         return panel
     }
 
@@ -334,38 +377,111 @@ class MainActivity : Activity() {
         webView.loadUrl(url)
     }
 
-    private fun showWallpaperDialog() {
+    private fun showApplyDialog() {
         val dark = videoFile("dark")
         val light = videoFile("light")
-        val status = JSONObject().apply {
-            put("dark", dark.isFile && dark.length() > 0L)
-            put("light", light.isFile && light.length() > 0L)
-            put("darkBytes", if (dark.isFile) dark.length() else 0L)
-            put("lightBytes", if (light.isFile) light.length() else 0L)
-            put("nightMode", if (isNightMode()) "dark" else "light")
-        }
         val container = dialogContainer()
         container.addView(statusLine(getString(R.string.status_dark, describeVideo(dark))))
         container.addView(statusLine(getString(R.string.status_light, describeVideo(light))))
-        container.addView(dialogButton(getString(R.string.apply_live_wallpaper), accent = true) {
-            openLiveWallpaperPicker()
-        })
-        container.addView(dialogButton(getString(R.string.import_dark_mp4)) {
-            importVideo("dark")
-        })
-        container.addView(dialogButton(getString(R.string.import_light_mp4)) {
-            importVideo("light")
-        })
 
-        AlertDialog.Builder(this)
+        var dialog: AlertDialog? = null
+
+        container.addView(
+            piButton(getString(R.string.apply_live_wallpaper), primaryAmber = true) {
+                dialog?.dismiss()
+                if (!dark.isFile || dark.length() == 0L || !light.isFile || light.length() == 0L) {
+                    syncBothWallpapers(openPickerAfter = true)
+                } else {
+                    openLiveWallpaperPicker()
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(42)
+                ).apply { topMargin = dp(10) }
+            }
+        )
+
+        container.addView(
+            piButton(getString(R.string.sync_wallpapers), primaryAmber = false) {
+                dialog?.dismiss()
+                syncBothWallpapers(openPickerAfter = false)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(42)
+                ).apply { topMargin = dp(8) }
+            }
+        )
+
+        container.addView(
+            piButton(getString(R.string.system_display_settings), primaryAmber = false) {
+                dialog?.dismiss()
+                runCatching { startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(42)
+                ).apply { topMargin = dp(8) }
+            }
+        )
+
+        dialog = AlertDialog.Builder(this)
             .setTitle(R.string.wallpaper_title)
             .setView(container)
             .setNegativeButton(R.string.close, null)
-            .show()
-        webView.evaluateJavascript(
-            "window.dispatchEvent(new CustomEvent('piui:status', { detail: $status }));",
-            null
-        )
+            .create()
+        dialog.show()
+    }
+
+    private fun syncBothWallpapers(openPickerAfter: Boolean) {
+        toast(getString(R.string.sync_started))
+        val base = studioUrl.trimEnd('/')
+        val darkUrl = "$base/exports/wallpapers/pi-ui-mobile-dark.mp4"
+        val lightUrl = "$base/exports/wallpapers/pi-ui-mobile-light.mp4"
+        executor.execute {
+            val okDark = downloadToFile(darkUrl, videoFile("dark"))
+            val okLight = downloadToFile(lightUrl, videoFile("light"))
+            if (okDark || okLight) {
+                notifyWallpaperUpdated()
+            }
+            runOnUiThread {
+                if (okDark && okLight) {
+                    toast(getString(R.string.sync_done))
+                    if (openPickerAfter) openLiveWallpaperPicker()
+                } else {
+                    toast(getString(R.string.download_failed))
+                    if (openPickerAfter && (okDark || okLight)) openLiveWallpaperPicker()
+                }
+            }
+        }
+    }
+
+    private fun downloadToFile(url: String, target: File): Boolean = try {
+        require(isValidHttpUrl(url)) { "Invalid URL" }
+        val connection = URL(url).openConnection()
+        if (connection is HttpsURLConnection) {
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 45_000
+        } else if (connection is HttpURLConnection) {
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 45_000
+        }
+        val dir = target.parentFile ?: return false
+        if (!dir.exists()) dir.mkdirs()
+        val temp = File(dir, target.name + ".part")
+        connection.getInputStream().use { input ->
+            FileOutputStream(temp).use { output -> input.copyTo(output) }
+        }
+        if (temp.length() <= 0L) {
+            temp.delete()
+            false
+        } else {
+            if (target.exists()) target.delete()
+            temp.renameTo(target)
+        }
+    } catch (_: Exception) {
+        false
     }
 
     private fun showSettingsDialog() {
@@ -380,21 +496,19 @@ class MainActivity : Activity() {
                 android.text.InputType.TYPE_TEXT_VARIATION_URI
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = dp(4).toFloat()
                 setColor(getColor(R.color.obsidian_surface))
-                setStroke(dp(1), Color.argb(70, 212, 161, 94))
+                setStroke(dp(1), Color.argb(72, 255, 255, 255))
             }
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            )
         }
         container.addView(input)
-        container.addView(dialogButton(getString(R.string.import_dark_mp4)) { importVideo("dark") })
-        container.addView(dialogButton(getString(R.string.import_light_mp4)) { importVideo("light") })
 
-        val dialog = AlertDialog.Builder(this)
+        AlertDialog.Builder(this)
             .setTitle(R.string.settings_title)
             .setView(container)
             .setPositiveButton(R.string.save_and_reload) { _, _ ->
@@ -402,6 +516,7 @@ class MainActivity : Activity() {
                 if (isValidHttpUrl(value)) {
                     studioUrl = value
                     prefs.edit().putString(KEY_STUDIO_URL, value).apply()
+                    webView.clearCache(true)
                     loadStudio(value)
                 } else {
                     toast(getString(R.string.invalid_url))
@@ -410,12 +525,11 @@ class MainActivity : Activity() {
             .setNeutralButton(R.string.reset_default) { _, _ ->
                 studioUrl = DEFAULT_URL
                 prefs.edit().remove(KEY_STUDIO_URL).apply()
-                input.setText(studioUrl)
+                webView.clearCache(true)
                 loadStudio(studioUrl)
             }
             .setNegativeButton(R.string.close, null)
-            .create()
-        dialog.show()
+            .show()
     }
 
     private fun dialogContainer(): LinearLayout =
@@ -428,29 +542,9 @@ class MainActivity : Activity() {
         TextView(this).apply {
             this.text = text
             setTextColor(getColor(R.color.ink_muted))
-            textSize = 14f
-            setPadding(0, dp(6), 0, dp(6))
-        }
-
-    private fun dialogButton(label: String, accent: Boolean = false, onClick: () -> Unit): Button =
-        Button(this).apply {
-            text = label
-            isAllCaps = false
-            setTextColor(getColor(if (accent) R.color.amber_accent else R.color.ink_white))
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(10).toFloat()
-                setColor(getColor(if (accent) R.color.obsidian_surface else R.color.obsidian_deep))
-                setStroke(dp(1), Color.argb(90, 212, 161, 94))
-            }
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-            setOnClickListener { onClick() }
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setPadding(0, dp(4), 0, dp(4))
         }
 
     private fun openLiveWallpaperPicker() {
@@ -474,19 +568,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun importVideo(theme: String) {
-        pendingImportTheme = if (theme.equals("light", true)) "light" else "dark"
-        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "video/mp4"
-        }
-        try {
-            startActivityForResult(picker, REQ_IMPORT_VIDEO)
-        } catch (_: Exception) {
-            toast(getString(R.string.import_failed))
-        }
-    }
-
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -496,37 +577,7 @@ class MainActivity : Activity() {
             } else null
             filePathCallback?.onReceiveValue(results)
             filePathCallback = null
-            return
         }
-        if (requestCode == REQ_IMPORT_VIDEO) {
-            val theme = pendingImportTheme
-            pendingImportTheme = null
-            val uri = data?.data
-            if (resultCode == RESULT_OK && uri != null && theme != null) {
-                executor.execute {
-                    val ok = copyUriToFile(uri, videoFile(theme))
-                    if (ok) notifyWallpaperUpdated()
-                    runOnUiThread {
-                        toast(getString(if (ok) R.string.import_done else R.string.import_failed, theme))
-                    }
-                }
-            }
-        }
-    }
-
-    private fun copyUriToFile(uri: Uri, target: File): Boolean = try {
-        val dir = target.parentFile ?: return false
-        if (!dir.exists()) dir.mkdirs()
-        val temp = File(dir, target.name + ".part")
-        contentResolver.openInputStream(uri).use { input ->
-            FileOutputStream(temp).use { output ->
-                input?.copyTo(output) ?: return false
-            }
-        }
-        if (target.exists()) target.delete()
-        temp.renameTo(target)
-    } catch (_: Exception) {
-        false
     }
 
     private fun handleDownload(url: String, contentDisposition: String, mimeType: String) {
@@ -567,7 +618,7 @@ class MainActivity : Activity() {
                 val isBase64 = header.contains(";base64", ignoreCase = true)
                 val payload = dataUrl.substring(comma + 1)
                 val bytes = if (isBase64) {
-                    android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+                    Base64.decode(payload, Base64.DEFAULT)
                 } else {
                     Uri.decode(payload).toByteArray(Charsets.UTF_8)
                 }
@@ -602,11 +653,13 @@ class MainActivity : Activity() {
 
     private fun notifyWallpaperUpdated() {
         sendBroadcast(Intent(PiUiWallpaperService.ACTION_WALLPAPER_UPDATED))
-        webView.evaluateJavascript(
-            "window.dispatchEvent(new CustomEvent('piui:wallpaper-ready', { detail: " +
-                getStatusJson() + " }));",
-            null
-        )
+        runOnUiThread {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('piui:wallpaper-ready', { detail: " +
+                    getStatusJson() + " }));",
+                null
+            )
+        }
     }
 
     private fun videoFile(theme: String): File {
@@ -674,33 +727,12 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun downloadAndSetWallpaper(url: String, theme: String) {
             val target = videoFile(theme)
-            val label = if (theme.equals("light", true)) "light" else "dark"
+            val label = if (theme.equals("light", true)) "Brume" else "Obsidienne"
             executor.execute {
-                try {
-                    require(isValidHttpUrl(url)) { "Invalid URL" }
-                    val connection = URL(url).openConnection()
-                    if (connection is HttpsURLConnection) {
-                        connection.connectTimeout = 15_000
-                        connection.readTimeout = 30_000
-                    } else if (connection is HttpURLConnection) {
-                        connection.connectTimeout = 15_000
-                        connection.readTimeout = 30_000
-                    }
-                    val dir = target.parentFile ?: error("Missing storage directory")
-                    if (!dir.exists()) dir.mkdirs()
-                    val temp = File(dir, target.name + ".part")
-                    connection.getInputStream().use { input ->
-                        FileOutputStream(temp).use { output -> input.copyTo(output) }
-                    }
-                    require(temp.length() > 0L) { "Empty video" }
-                    if (target.exists()) target.delete()
-                    require(temp.renameTo(target)) { "Could not replace video" }
-                    notifyWallpaperUpdated()
-                    runOnUiThread {
-                        toast(getString(R.string.download_done, label))
-                    }
-                } catch (_: Exception) {
-                    runOnUiThread { toast(getString(R.string.download_failed)) }
+                val ok = downloadToFile(url, target)
+                if (ok) notifyWallpaperUpdated()
+                runOnUiThread {
+                    toast(getString(if (ok) R.string.download_done else R.string.download_failed, label))
                 }
             }
         }
@@ -714,6 +746,7 @@ class MainActivity : Activity() {
         fun getStatus(): String = getStatusJson()
     }
 
+    @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
     }
